@@ -1,33 +1,174 @@
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useState } from "react";
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { useFetcher, useLoaderData } from "react-router";
-import { useAppBridge } from "@shopify/app-bridge-react";
-import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import {
   Page,
   Layout,
   Card,
   Button,
-  ButtonGroup,
-  TextField,
   Select,
   BlockStack,
   InlineStack,
   Text,
   Box,
-  Tabs,
-  Divider,
-  Grid,
   Badge,
   DataTable,
   IndexTable,
+  Grid,
 } from "@shopify/polaris";
 
-const GOOGLE_CLIENT_ID = "YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com";
+import { authenticate } from "../shopify.server";
 
+// --- КОНФИГУРАЦИЯ API ФУЛФИЛМЕНТА ---
+const FULFILLMENT_API_URL = "https://api.fulfillment.software";
+// ВАЖНО: перенесите ключ в переменную окружения, не храните в исходном коде
+const FULFILLMENT_API_KEY = process.env.FULFILLMENT_API_KEY || "3f05b43e7b9223e22f3de9b6c94b7df5db073f6ed281ac9e9179a8597e7a1c12";
+
+// GraphQL-запрос для получения товаров в loader
+const SHOPIFY_PRODUCTS_QUERY = `#graphql
+  query getProductsWithVariants {
+    products(first: 50) {
+      nodes {
+        id
+        title
+        variants(first: 20) {
+          nodes {
+            id
+            title
+            sku
+            barcode
+            inventoryQuantity
+            inventoryItem {
+              id
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+// --- Вспомогательная функция: запрос остатков к API Фулфилмента ---
+async function fetchFulfillmentStocks(skus: string[], groupBy: string[]) {
+  const res = await fetch(`${FULFILLMENT_API_URL}/api/v1/stocks/availability`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Fulfillment-API-Key": FULFILLMENT_API_KEY,
+    },
+    body: JSON.stringify({
+      filters: { skus },
+      group_by: groupBy,
+      include_reserved: true,
+    }),
+  });
+
+  if (!res.ok) {
+    console.error("Ошибка API Фулфилмента:", await res.text());
+    return [];
+  }
+
+  const json = await res.json();
+  return json.data || [];
+}
+
+// --- LOADER: Чтение и сопоставление остатков ---
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  await authenticate.admin(request);
+  const { admin } = await authenticate.admin(request);
+
+  let rawProducts: any[] = [];
+
+  try {
+    const shopifyRes = await admin.graphql(SHOPIFY_PRODUCTS_QUERY);
+    const shopifyJson = await shopifyRes.json();
+    rawProducts = shopifyJson.data?.products?.nodes || [];
+  } catch (err) {
+    console.error("Ошибка при запросе к Shopify API:", err);
+  }
+
+  const allVariants: any[] = [];
+  rawProducts.forEach((prod: any) => {
+    prod.variants?.nodes?.forEach((variant: any) => {
+      allVariants.push({
+        productId: prod.id,
+        productTitle: prod.title,
+        variantId: variant.id,
+        variantTitle: variant.title,
+        sku: variant.sku,
+        gtin: variant.barcode,
+        shopifyStock: variant.inventoryQuantity,
+        inventoryItemId: variant.inventoryItem?.id,
+      });
+    });
+  });
+
+  const skus = allVariants
+    .map((v) => v.sku)
+    .filter((sku): sku is string => Boolean(sku && sku.trim() !== ""));
+
+  // Итоговый (суммарный по всем складам) остаток на SKU — для сравнения с Shopify
+  const fulfillmentStocksMap: Record<string, { available: number; reserved: number }> = {};
+  // Разбивка по складам — только для карточки "Остатки по складам"
+  const locationsSummaryMap: Record<string, { totalItems: number; totalStock: number }> = {};
+
+  if (skus.length > 0) {
+    try {
+      // 1. Агрегированный остаток по product_id (без разбивки по складам)
+      const totalItems = await fetchFulfillmentStocks(skus, ["product_id"]);
+      totalItems.forEach((item: any) => {
+        if (item.product_sku) {
+          fulfillmentStocksMap[item.product_sku] = {
+            available: item.available || 0,
+            reserved: item.reserved || 0,
+          };
+        }
+      });
+
+      // 2. Разбивка по складам — отдельным запросом, только для отображения
+      const byLocationItems = await fetchFulfillmentStocks(skus, ["location_id", "product_id"]);
+      byLocationItems.forEach((item: any) => {
+        const locName = item.location_name || "Odoo Склад";
+        if (!locationsSummaryMap[locName]) {
+          locationsSummaryMap[locName] = { totalItems: 0, totalStock: 0 };
+        }
+        locationsSummaryMap[locName].totalItems += 1;
+        locationsSummaryMap[locName].totalStock += item.available || 0;
+      });
+    } catch (err) {
+      console.error("Не удалось связаться с API Фулфилмента:", err);
+    }
+  }
+
+  const total = allVariants.length;
+  const missingSku = allVariants.filter((v) => !v.sku).length;
+  const withGtin = allVariants.filter((v) => Boolean(v.gtin)).length;
+  const synced = allVariants.filter(
+    (v) => v.sku && fulfillmentStocksMap[v.sku] && fulfillmentStocksMap[v.sku].available === v.shopifyStock
+  ).length;
+
+  const productList = allVariants.map((v) => {
+    const fulStock = v.sku ? fulfillmentStocksMap[v.sku] : null;
+    const odooQty = fulStock ? fulStock.available : null; // сумма по всем складам
+    const isSynced = fulStock !== null && odooQty === v.shopifyStock;
+
+    return {
+      id: v.variantId,
+      title: `${v.productTitle}${v.variantTitle !== "Default Title" ? ` - ${v.variantTitle}` : ""}`,
+      sku: v.sku || null,
+      gtin: v.gtin || null,
+      shopifyStock: v.shopifyStock,
+      odooStock: odooQty,
+      isSynced,
+    };
+  });
+
+  const locationsSummary = Object.entries(locationsSummaryMap).map(([locName, stat]) => ({
+    shopifyLocationName: "Shopify Store",
+    odooWarehouseName: locName,
+    totalItems: stat.totalItems,
+    totalStock: stat.totalStock,
+  }));
 
   return {
     isLoggedIn: true,
@@ -37,436 +178,201 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       { label: "Odoo Дополнительный склад", value: "odoo_secondary" },
     ],
     productsSummary: {
-      total: 120,
-      synced: 105,
-      missingSku: 8,
-      withGtin: 112,
+      total,
+      synced,
+      missingSku,
+      withGtin,
     },
-    locationsSummary: [
-      {
-        shopifyLocationName: "Основной склад",
-        odooWarehouseName: "WH/Stock",
-        totalItems: 95,
-        totalStock: 1420,
-      },
-      {
-        shopifyLocationName: "Fulfillment",
-        odooWarehouseName: "SHOP/Stock",
-        totalItems: 25,
-        totalStock: 310,
-      },
-    ],
-    productList: [
-      {
-        id: "1",
-        title: "Футболка Oversize Black",
-        sku: "TSH-BLK-L",
-        gtin: "4820000000001",
-        locationName: "Основной склад",
-        stockQty: 45,
-        isSynced: true,
-      },
-      {
-        id: "2",
-        title: "Худи Oversize White",
-        sku: null,
-        gtin: "4820000000002",
-        locationName: "Основной склад",
-        stockQty: 12,
-        isSynced: false,
-      },
-      {
-        id: "3",
-        title: "Свитшот Blue M",
-        sku: "SWT-BLU-M",
-        gtin: null,
-        locationName: "WH/Stock",
-        stockQty: 8,
-        isSynced: true,
-      },
-    ],
+    locationsSummary,
+    productList,
   };
 };
 
+// --- ACTION: Единая функция обновления остатков в Shopify ---
 export const action = async ({ request }: ActionFunctionArgs) => {
-  await authenticate.admin(request);
+  const { admin } = await authenticate.admin(request);
   const formData = await request.formData();
   const intent = formData.get("intent");
 
-  if (intent === "send_code") {
-    const email = String(formData.get("email") ?? "");
-    const mode = String(formData.get("mode") ?? "login");
-    return {
-      success: true,
-      step: "code",
-      mode,
-      email,
-      message:
-        mode === "register"
-          ? `Код подтверждения для регистрации отправлен на ${email}`
-          : `Код подтверждения отправлен на ${email}`,
-    };
-  }
-
-  if (intent === "verify_code") {
-    const email = String(formData.get("email") ?? "");
-    const code = String(formData.get("code") ?? "");
-    const mode = String(formData.get("mode") ?? "login");
-    const isValid = code.length === 6;
-
-    if (!isValid) {
-      return { success: false, step: "code", mode, email, message: "Неверный код подтверждения" };
-    }
-
-    const fulfillments = [
-      { id: "ful_01", name: "Фулфилмент Германия (Берлин)", productsCount: 1420 },
-      { id: "ful_02", name: "Фулфилмент Польша (Варшава)", productsCount: 850 },
-      { id: "ful_03", name: "Центральный склад Odoo Hub", productsCount: 3100 },
-    ];
-
-    return {
-      success: true,
-      isLoggedIn: true,
-      token: "mock_jwt_token_12345",
-      availableFulfillments: fulfillments,
-      message: mode === "register" ? "Регистрация завершена!" : "Успешный вход!",
-    };
-  }
-
-  if (intent === "google_login") {
-    const credential = String(formData.get("credential") ?? "");
-    if (!credential) return { success: false, message: "Не удалось получить данные от Google" };
-
-    const fulfillments = [
-      { id: "ful_01", name: "Фулфилмент Германия (Берлин)", productsCount: 1420 },
-      { id: "ful_02", name: "Фулфилмент Польша (Варшава)", productsCount: 850 },
-      { id: "ful_03", name: "Центральный склад Odoo Hub", productsCount: 3100 },
-    ];
-
-    return {
-      success: true,
-      isLoggedIn: true,
-      token: "mock_jwt_token_google",
-      availableFulfillments: fulfillments,
-      message: "Вход через Google выполнен успешно!",
-    };
-  }
-
-  if (intent === "select_fulfillment") {
-    return {
-      success: true,
-      isLoggedIn: true,
-      selectedFulfillment: String(formData.get("fulfillmentId")),
-      message: "Фулфилмент привязан к магазину!",
-    };
-  }
-
   if (intent === "sync") {
-    return { success: true, message: "Синхронизация с выбранным фулфилментом успешно завершена!" };
+    try {
+      // 1. Получаем первую активную локацию
+      const locRes = await admin.graphql(`#graphql
+        query getLocations {
+          locations(first: 10) {
+            nodes {
+              id
+              name
+              isActive
+            }
+          }
+        }
+      `);
+      const locData = await locRes.json();
+      const locations = locData.data?.locations?.nodes || [];
+      const locationId = locations.length > 0 ? locations[0].id : null;
+
+      if (!locationId) {
+        return { success: false, message: "Активная локация в Shopify не найдена!" };
+      }
+
+      const shopifyRes = await admin.graphql(`#graphql
+        query getVariantsAndInventory {
+          productVariants(first: 250) {
+            nodes {
+              sku
+              inventoryItem {
+                id
+                inventoryLevel(locationId: "${locationId}") {
+                  quantities(names: ["available"]) {
+                    quantity
+                  }
+                }
+              }
+            }
+          }
+        }
+      `);
+
+      const shopifyData = await shopifyRes.json();
+      const variants = shopifyData.data?.productVariants?.nodes || [];
+      const skus = variants.map((v: any) => v.sku).filter(Boolean);
+
+      if (skus.length === 0) {
+        return { success: false, message: "Нет товаров с SKU для синхронизации." };
+      }
+
+      // 3. Получаем свежие остатки из Фулфилмент API — агрегированные по product_id
+      //    (без группировки по локациям, т.к. в Shopify пишем в одну локацию суммарно)
+      const fulItems = await fetchFulfillmentStocks(skus, ["product_id"]);
+
+      const stockBySku: Record<string, number> = {};
+      fulItems.forEach((item: any) => {
+        if (item.product_sku) {
+          stockBySku[item.product_sku] = item.available || 0;
+        }
+      });
+
+      const quantitiesToSet = variants
+        .filter((v: any) => v.sku && stockBySku[v.sku] !== undefined)
+        .map((v: any) => {
+          // Получаем текущий остаток из GraphQL-ответа
+          const currentQty = v.inventoryItem?.inventoryLevel?.quantities?.[0]?.quantity ?? 0;
+
+          return {
+            inventoryItemId: v.inventoryItem.id,
+            locationId: locationId,
+            quantity: Number(stockBySku[v.sku]),            // Новое количество из Odoo (сумма по всем складам)
+            changeFromQuantity: Number(currentQty),         // Текущее количество в Shopify
+          };
+        });
+
+      if (quantitiesToSet.length === 0) {
+        return { success: false, message: "Совпадений SKU между Shopify и Фулфилментом не найдено." };
+      }
+
+      // 5. Выполняем GraphQL-мутацию с директивой @idempotent(key: ...)
+      const idempotencyKey = crypto.randomUUID();
+
+      const updateRes = await admin.graphql(
+        `#graphql
+        mutation inventorySetQuantities($input: InventorySetQuantitiesInput!, $idempotencyKey: String!) {
+          inventorySetQuantities(input: $input) @idempotent(key: $idempotencyKey) {
+            inventoryAdjustmentGroup {
+              createdAt
+              reason
+              changes {
+                name
+                delta
+              }
+            }
+            userErrors {
+              field
+              message
+            }
+          }
+        }`,
+        {
+          variables: {
+            input: {
+              name: "available",
+              reason: "correction",
+              quantities: quantitiesToSet,
+            },
+            idempotencyKey,
+          },
+        }
+      );
+      const updateResult = await updateRes.json();
+      const errors = updateResult.data?.inventorySetQuantities?.userErrors;
+
+      if (errors && errors.length > 0) {
+        return { success: false, message: `Ошибка Shopify: ${errors[0].message}` };
+      }
+
+      return {
+        success: true,
+        message: `Синхронизация успешна! Обновлено товаров в Shopify: ${quantitiesToSet.length}`,
+      };
+    } catch (err: any) {
+      console.error("Sync Error:", err);
+      return { success: false, message: `Ошибка синхронизации: ${err.message}` };
+    }
   }
 
   return null;
 };
 
-// --- Узкий центрированный контейнер в стиле GitHub/VK ---
-function AuthShell({ children }: { children: React.ReactNode }) {
-  return (
-    <div
-      style={{
-        minHeight: "100vh",
-        width: "100%",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "center",
-        background: "#f6f6f7",
-        padding: "24px",
-        boxSizing: "border-box",
-      }}
-    >
-      <div style={{ width: "100%", maxWidth: 380 }}>
-        <div style={{ textAlign: "center", marginBottom: 24 }}>
-          <Text as="h1" variant="headingLg">
-            Odoo Fulfillment Software
-          </Text>
-        </div>
-
-        <div
-          style={{
-            background: "#fff",
-            borderRadius: 12,
-            boxShadow: "0 1px 2px rgba(0,0,0,0.04), 0 8px 24px rgba(0,0,0,0.06)",
-            border: "1px solid #e3e3e3",
-          }}
-        >
-          {children}
-        </div>
-      </div>
-    </div>
-  );
-}
-
+// --- ИНТЕРФЕЙС СТРАНИЦЫ ---
 export default function Index() {
   const loaderData = useLoaderData<typeof loader>();
   const fetcher = useFetcher<typeof action>();
-  const shopify = useAppBridge();
 
-  const {
-    productsSummary,
-    locationsSummary,
-    productList,
-  } = loaderData;
-
-  const [selectedTab, setSelectedTab] = useState(0);
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [authStep, setAuthStep] = useState<"email" | "code" | "forgot_password">("email");
-  const [email, setEmail] = useState("");
-  const [resetEmail, setResetEmail] = useState("");
-  const handleResetEmailChange = useCallback((value: string) => setResetEmail(value), []);
-  const [fullName, setFullName] = useState("");
-  const [companyName, setCompanyName] = useState("");
-  const [code, setCode] = useState("555555");
-  const [selectedFulfillment, setSelectedFulfillment] = useState("");
-
-  const googleButtonRef = useRef<HTMLDivElement>(null);
-  const googleInitialized = useRef(false);
-
-  const isLoggedIn = fetcher.data?.isLoggedIn ?? loaderData?.isLoggedIn ?? false;
-  const fulfillments = fetcher.data?.availableFulfillments ?? loaderData?.availableFulfillments ?? [];
-  const currentFulfillment = fetcher.data?.selectedFulfillment ?? loaderData?.selectedFulfillment ?? "";
+  const { productsSummary, locationsSummary, productList } = loaderData;
+  const [selectedFulfillment, setSelectedFulfillment] = useState("odoo_main");
   const isLoading = fetcher.state === "submitting";
-
-  const handleEmailChange = useCallback((value: string) => setEmail(value), []);
-  const handleFullNameChange = useCallback((value: string) => setFullName(value), []);
-  const handleCompanyNameChange = useCallback((value: string) => setCompanyName(value), []);
-  const handleCodeChange = useCallback((value: string) => setCode(value), []);
-  const handleFulfillmentChange = useCallback((value: string) => setSelectedFulfillment(value), []);
-
-  useEffect(() => {
-    if (fetcher.data?.message) {
-      shopify.toast.show(fetcher.data.message, { isError: fetcher.data.success === false });
-    }
-    if (fetcher.data?.step === "code") setAuthStep("code");
-  }, [fetcher.data, shopify]);
-
-  useEffect(() => {
-    if (selectedTab === 1 || isLoggedIn) return;
-    const google = (window as any).google;
-    if (!google?.accounts?.id || !googleButtonRef.current) return;
-
-    if (!googleInitialized.current) {
-      google.accounts.id.initialize({
-        client_id: GOOGLE_CLIENT_ID,
-        callback: handleGoogleCredential,
-        auto_select: false,
-      });
-      googleInitialized.current = true;
-    }
-
-    google.accounts.id.renderButton(googleButtonRef.current, {
-      theme: "outline",
-      size: "large",
-      type: "standard",
-      shape: "pill",
-      width: 320,
-      text: "continue_with",
-    });
-
-    google.accounts.id.prompt();
-  }, [selectedTab, isLoggedIn]);
-
-  const handleGoogleCredential = useCallback((response: { credential: string }) => {
-    const formData = new FormData();
-    formData.append("intent", "google_login");
-    formData.append("credential", response.credential);
-    fetcher.submit(formData, { method: "POST" });
-  }, [fetcher]);
-
-  const tabs = [
-  ];
-
-  const fulfillmentOptions = [
-    { label: "-- Выберите склад из Odoo --", value: "", disabled: true },
-    ...fulfillments.map((f: any) => ({
-      label: `${f.name} (${f.productsCount} товаров)`,
-      value: f.id,
-    })),
-  ];
-
-  if (!isLoggedIn) {
-    return (
-      <AuthShell>
-        <Box padding="600">
-          <BlockStack gap="400">
-            <Tabs
-              tabs={tabs}
-              selected={selectedTab}
-              onSelect={(index) => {
-                setSelectedTab(index);
-                setAuthStep("email");
-              }}
-            />
-
-            {selectedTab === 0 ? (
-              authStep === "email" ? (
-                <fetcher.Form method="POST">
-                  <input type="hidden" name="intent" value="send_code" />
-                  <input type="hidden" name="mode" value={authMode} />
-                  <BlockStack gap="300">
-                    <InlineStack align="center">
-                      <ButtonGroup variant="segmented">
-                        <Button pressed={authMode === "login"} onClick={() => setAuthMode("login")}>
-                          Вход
-                        </Button>
-                        <Button pressed={authMode === "register"} onClick={() => setAuthMode("register")}>
-                          Регистрация
-                        </Button>
-                      </ButtonGroup>
-                    </InlineStack>
-
-                    {authMode === "register" && (
-                      <>
-                        <TextField
-                          label="Имя и фамилия"
-                          name="fullName"
-                          value={fullName}
-                          onChange={handleFullNameChange}
-                          autoComplete="name"
-                          requiredIndicator
-                        />
-                        <TextField
-                          label="Название компании"
-                          name="companyName"
-                          value={companyName}
-                          onChange={handleCompanyNameChange}
-                          autoComplete="organization"
-                        />
-                      </>
-                    )}
-
-                    <TextField
-                      label="Email"
-                      name="email"
-                      type="email"
-                      value={email}
-                      onChange={handleEmailChange}
-                      autoComplete="username"
-                      requiredIndicator
-                    />
-
-                    <Button
-                      submit
-                      variant="primary"
-                      fullWidth
-                      loading={isLoading}
-                      disabled={!email || (authMode === "register" && !fullName)}
-                    >
-                      {authMode === "register" ? "Зарегистрироваться" : "Отправить код"}
-                    </Button>
-                      <Divider />
-                      
-                      <Box paddingBlockStart="200">
-                        <InlineStack align="center">
-                          <div ref={googleButtonRef} id="google-one-tap-button" />
-                        </InlineStack>
-                      </Box>
-                  </BlockStack>
-                </fetcher.Form>
-              ) : (
-                <fetcher.Form method="POST">
-                  <input type="hidden" name="intent" value="verify_code" />
-                  <input type="hidden" name="mode" value={authMode} />
-                  <input type="hidden" name="email" value={email} />
-                  <input type="hidden" name="fullName" value={fullName} />
-                  <input type="hidden" name="companyName" value={companyName} />
-                  <BlockStack gap="300">
-                    <Text as="p" variant="bodySm" tone="subdued">
-                      Код отправлен на {email}
-                    </Text>
-                    <TextField
-                      label="Код подтверждения"
-                      name="code"
-                      value={code}
-                      onChange={handleCodeChange}
-                      autoComplete="one-time-code"
-                      maxLength={6}
-                      requiredIndicator
-                    />
-                    <Button submit variant="primary" fullWidth loading={isLoading} disabled={code.length < 6}>
-                      {authMode === "register" ? "Завершить регистрацию" : "Подтвердить"}
-                    </Button>
-                  
-                    <Button
-                      variant="plain"
-                      onClick={() => {
-                        setAuthStep("email");
-                        setCode("");
-                      }}
-                    >
-                      Изменить данные
-                    </Button>
-                  </BlockStack>
-                </fetcher.Form>
-              )
-            ) : (
-              <BlockStack gap="300">
-                <Divider />
-                <Box paddingBlockStart="200">
-                  <InlineStack align="center">
-                    <div ref={googleButtonRef} id="google-one-tap-button" />
-                  </InlineStack>
-                </Box>
-              </BlockStack>
-            )}
-          </BlockStack>
-        </Box>
-      </AuthShell>
-    );
-  }
 
   return (
     <Page title="Интеграция Odoo Fulfillment Software">
       <Layout>
         <Layout.Section>
           <BlockStack gap="500">
-            {/* 1. Блок настройки фулфилмента и синхронизации */}
+            {/* Уведомление о результате синхронизации */}
+            {fetcher.data?.message && (
+              <Box padding="400" background={fetcher.data.success ? "bg-fill-success-secondary" : "bg-fill-critical-secondary"}>
+                <Text as="p" fontWeight="bold">
+                  {fetcher.data.message}
+                </Text>
+              </Box>
+            )}
+
+            {/* 1. Блок запуска синхронизации */}
             <Card>
               <BlockStack gap="400">
                 <Text as="h2" variant="headingMd">
                   Источник синхронизации
                 </Text>
-                <fetcher.Form method="POST">
-                  <input type="hidden" name="intent" value="select_fulfillment" />
-                  <input type="hidden" name="fulfillmentId" value={selectedFulfillment || currentFulfillment} />
-                  <BlockStack gap="300">
-                    <InlineStack align="space-between" blockAlign="center">
-                      <Box width="300px">
-                        <Select
-                          label="Выберите доступный фулфилмент"
-                          labelHidden
-                          options={fulfillmentOptions}
-                          value={selectedFulfillment || currentFulfillment}
-                          onChange={handleFulfillmentChange}
-                        />
-                      </Box>
-                      <ButtonGroup>
-                        <Button submit loading={isLoading} disabled={!selectedFulfillment && !currentFulfillment}>
-                          Сохранить выбранный
-                        </Button>
-                        <fetcher.Form method="POST">
-                          <input type="hidden" name="intent" value="sync" />
-                          <Button submit variant="primary" loading={isLoading}>
-                            Синхронизировать товары
-                          </Button>
-                        </fetcher.Form>
-                      </ButtonGroup>
-                    </InlineStack>
-                  </BlockStack>
-                </fetcher.Form>
+                <InlineStack align="space-between" blockAlign="center">
+                  <Box width="300px">
+                    <Select
+                      label="Выберите склад Odoo"
+                      labelHidden
+                      options={loaderData.fulfillmentOptions}
+                      value={selectedFulfillment}
+                      onChange={setSelectedFulfillment}
+                    />
+                  </Box>
+                  <fetcher.Form method="POST">
+                    <input type="hidden" name="intent" value="sync" />
+                    <Button submit variant="primary" loading={isLoading}>
+                      Синхронизировать товары
+                    </Button>
+                  </fetcher.Form>
+                </InlineStack>
               </BlockStack>
             </Card>
 
-            {/* 2. Статистика по SKU, GTIN и остаткам */}
+            {/* 2. Статистика */}
             <Grid>
               <Grid.Cell columnSpan={{ xs: 6, sm: 3, md: 3, lg: 3, xl: 3 }}>
                 <Card padding="400">
@@ -508,11 +414,11 @@ export default function Index() {
               </Grid.Cell>
             </Grid>
 
-            {/* 3. Остатки по локациям (складам) */}
+            {/* 3. Склады */}
             <Card>
               <BlockStack gap="400">
                 <Text as="h2" variant="headingMd">
-                  Остатки по локациям и складам
+                  Остатки по складам Odoo
                 </Text>
                 <DataTable
                   columnContentTypes={["text", "text", "numeric", "numeric"]}
@@ -527,11 +433,11 @@ export default function Index() {
               </BlockStack>
             </Card>
 
-            {/* 4. Таблица товаров и GTIN */}
+            {/* 4. Таблица сравнения остатков (сумма по всем складам Odoo) */}
             <Card padding="0">
               <Box padding="400">
                 <Text as="h2" variant="headingMd">
-                  Список товаров и сопоставление GTIN
+                  Сравнение и синхронизация остатков
                 </Text>
               </Box>
               <IndexTable
@@ -542,8 +448,8 @@ export default function Index() {
                   { title: "Товар" },
                   { title: "SKU" },
                   { title: "GTIN / Баркод" },
-                  { title: "Локация" },
-                  { title: "Остаток Odoo" },
+                  { title: "Остаток в Shopify" },
+                  { title: "Остаток в Odoo (сумма по складам)" },
                   { title: "Статус" },
                 ]}
               >
@@ -568,13 +474,21 @@ export default function Index() {
                         <Text as="span" tone="subdued">—</Text>
                       )}
                     </IndexTable.Cell>
-                    <IndexTable.Cell>{item.locationName}</IndexTable.Cell>
-                    <IndexTable.Cell>{item.stockQty}</IndexTable.Cell>
+                    <IndexTable.Cell>
+                      <Text as="span" fontWeight="bold">{item.shopifyStock}</Text>
+                    </IndexTable.Cell>
+                    <IndexTable.Cell>
+                      {item.odooStock !== null ? (
+                        <Text as="span" fontWeight="bold" tone="success">{item.odooStock}</Text>
+                      ) : (
+                        <Text as="span" tone="subdued">Нет в Odoo</Text>
+                      )}
+                    </IndexTable.Cell>
                     <IndexTable.Cell>
                       {item.isSynced ? (
-                        <Badge tone="success">Синхронизирован</Badge>
+                        <Badge tone="success">Синхронизировано</Badge>
                       ) : (
-                        <Badge tone="attention">Ожидает</Badge>
+                        <Badge tone="warning">Расхождение</Badge>
                       )}
                     </IndexTable.Cell>
                   </IndexTable.Row>
