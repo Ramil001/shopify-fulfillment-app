@@ -128,7 +128,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       // 2. Разбивка по складам — отдельным запросом, только для отображения
       const byLocationItems = await fetchFulfillmentStocks(skus, ["location_id", "product_id"]);
       byLocationItems.forEach((item: any) => {
-        const locName = item.location_name || "Odoo Склад";
+        const locName = item.location_name || "Odoo Lager";
         if (!locationsSummaryMap[locName]) {
           locationsSummaryMap[locName] = { totalItems: 0, totalStock: 0 };
         }
@@ -164,7 +164,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   });
 
   const locationsSummary = Object.entries(locationsSummaryMap).map(([locName, stat]) => ({
-    shopifyLocationName: "Shopify Store",
+    shopifyLocationName: "Shopify-Shop",
     odooWarehouseName: locName,
     totalItems: stat.totalItems,
     totalStock: stat.totalStock,
@@ -174,8 +174,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     isLoggedIn: true,
     selectedFulfillment: "odoo_main",
     fulfillmentOptions: [
-      { label: "Odoo Основной склад", value: "odoo_main" },
-      { label: "Odoo Дополнительный склад", value: "odoo_secondary" },
+      { label: "Odoo Hauptlager", value: "odoo_main" },
+      { label: "Odoo Nebenlager", value: "odoo_secondary" },
     ],
     productsSummary: {
       total,
@@ -213,7 +213,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       const locationId = locations.length > 0 ? locations[0].id : null;
 
       if (!locationId) {
-        return { success: false, message: "Активная локация в Shopify не найдена!" };
+        return { success: false, message: "Es wurde kein aktiver Standort in Shopify gefunden!" };
       }
 
       const shopifyRes = await admin.graphql(`#graphql
@@ -239,7 +239,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       const skus = variants.map((v: any) => v.sku).filter(Boolean);
 
       if (skus.length === 0) {
-        return { success: false, message: "Нет товаров с SKU для синхронизации." };
+        return { success: false, message: "Keine Produkte mit SKU zur Synchronisierung vorhanden." };
       }
 
       // 3. Получаем свежие остатки из Фулфилмент API — агрегированные по product_id
@@ -268,7 +268,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         });
 
       if (quantitiesToSet.length === 0) {
-        return { success: false, message: "Совпадений SKU между Shopify и Фулфилментом не найдено." };
+        return { success: false, message: "Keine übereinstimmenden SKUs zwischen Shopify und Fulfillment gefunden." };
       }
 
       // 5. Выполняем GraphQL-мутацию с директивой @idempotent(key: ...)
@@ -307,16 +307,16 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       const errors = updateResult.data?.inventorySetQuantities?.userErrors;
 
       if (errors && errors.length > 0) {
-        return { success: false, message: `Ошибка Shopify: ${errors[0].message}` };
+        return { success: false, message: `Shopify-Fehler: ${errors[0].message}` };
       }
 
       return {
         success: true,
-        message: `Синхронизация успешна! Обновлено товаров в Shopify: ${quantitiesToSet.length}`,
+        message: `Synchronisierung erfolgreich! Aktualisierte Produkte in Shopify: ${quantitiesToSet.length}`,
       };
     } catch (err: any) {
       console.error("Sync Error:", err);
-      return { success: false, message: `Ошибка синхронизации: ${err.message}` };
+      return { success: false, message: `Synchronisierungsfehler: ${err.message}` };
     }
   }
 
@@ -333,7 +333,7 @@ export default function Index() {
   const isLoading = fetcher.state === "submitting";
 
   return (
-    <Page title="Интеграция Odoo Fulfillment Software">
+    <Page title="Odoo-Fulfillment-Software-Integration">
       <Layout>
         <Layout.Section>
           <BlockStack gap="500">
@@ -350,12 +350,12 @@ export default function Index() {
             <Card>
               <BlockStack gap="400">
                 <Text as="h2" variant="headingMd">
-                  Источник синхронизации
+                  Synchronisierungsquelle
                 </Text>
                 <InlineStack align="space-between" blockAlign="center">
                   <Box width="300px">
                     <Select
-                      label="Выберите склад Odoo"
+                      label="Odoo-Lager auswählen"
                       labelHidden
                       options={loaderData.fulfillmentOptions}
                       value={selectedFulfillment}
@@ -365,7 +365,7 @@ export default function Index() {
                   <fetcher.Form method="POST">
                     <input type="hidden" name="intent" value="sync" />
                     <Button submit variant="primary" loading={isLoading}>
-                      Синхронизировать товары
+                      Produkte synchronisieren
                     </Button>
                   </fetcher.Form>
                 </InlineStack>
@@ -377,7 +377,7 @@ export default function Index() {
               <Grid.Cell columnSpan={{ xs: 6, sm: 3, md: 3, lg: 3, xl: 3 }}>
                 <Card padding="400">
                   <BlockStack gap="100">
-                    <Text as="p" variant="bodySm" tone="subdued">Всего товаров</Text>
+                    <Text as="p" variant="bodySm" tone="subdued">Produkte gesamt</Text>
                     <Text as="p" variant="headingLg">{productsSummary?.total || 0}</Text>
                   </BlockStack>
                 </Card>
@@ -385,10 +385,10 @@ export default function Index() {
               <Grid.Cell columnSpan={{ xs: 6, sm: 3, md: 3, lg: 3, xl: 3 }}>
                 <Card padding="400">
                   <BlockStack gap="100">
-                    <Text as="p" variant="bodySm" tone="subdued">Синхронизировано</Text>
+                    <Text as="p" variant="bodySm" tone="subdued">Synchronisiert</Text>
                     <InlineStack gap="200" align="start" blockAlign="center">
                       <Text as="p" variant="headingLg">{productsSummary?.synced || 0}</Text>
-                      <Badge tone="success">ОК</Badge>
+                      <Badge tone="success">OK</Badge>
                     </InlineStack>
                   </BlockStack>
                 </Card>
@@ -396,10 +396,10 @@ export default function Index() {
               <Grid.Cell columnSpan={{ xs: 6, sm: 3, md: 3, lg: 3, xl: 3 }}>
                 <Card padding="400">
                   <BlockStack gap="100">
-                    <Text as="p" variant="bodySm" tone="subdued">Без SKU</Text>
+                    <Text as="p" variant="bodySm" tone="subdued">Ohne SKU</Text>
                     <InlineStack gap="200" align="start" blockAlign="center">
                       <Text as="p" variant="headingLg">{productsSummary?.missingSku || 0}</Text>
-                      {productsSummary?.missingSku > 0 && <Badge tone="critical">Требует внимания</Badge>}
+                      {productsSummary?.missingSku > 0 && <Badge tone="critical">Handlungsbedarf</Badge>}
                     </InlineStack>
                   </BlockStack>
                 </Card>
@@ -407,7 +407,7 @@ export default function Index() {
               <Grid.Cell columnSpan={{ xs: 6, sm: 3, md: 3, lg: 3, xl: 3 }}>
                 <Card padding="400">
                   <BlockStack gap="100">
-                    <Text as="p" variant="bodySm" tone="subdued">Привязано GTIN</Text>
+                    <Text as="p" variant="bodySm" tone="subdued">Mit GTIN verknüpft</Text>
                     <Text as="p" variant="headingLg">{productsSummary?.withGtin || 0}</Text>
                   </BlockStack>
                 </Card>
@@ -418,11 +418,11 @@ export default function Index() {
             <Card>
               <BlockStack gap="400">
                 <Text as="h2" variant="headingMd">
-                  Остатки по складам Odoo
+                  Bestände nach Odoo-Lagern
                 </Text>
                 <DataTable
                   columnContentTypes={["text", "text", "numeric", "numeric"]}
-                  headings={["Локация Shopify", "Склад Odoo", "Позиций", "Общий остаток"]}
+                  headings={["Shopify-Standort", "Odoo-Lager", "Positionen", "Gesamtbestand"]}
                   rows={locationsSummary?.map((loc) => [
                     loc.shopifyLocationName,
                     loc.odooWarehouseName,
@@ -437,20 +437,20 @@ export default function Index() {
             <Card padding="0">
               <Box padding="400">
                 <Text as="h2" variant="headingMd">
-                  Сравнение и синхронизация остатков
+                  Bestandsvergleich und Synchronisierung
                 </Text>
               </Box>
               <IndexTable
-                resourceName={{ singular: "товар", plural: "товары" }}
+                resourceName={{ singular: "Produkt", plural: "Produkte" }}
                 itemCount={productList?.length || 0}
                 selectable={false}
                 headings={[
-                  { title: "Товар" },
+                  { title: "Produkt" },
                   { title: "SKU" },
-                  { title: "GTIN / Баркод" },
-                  { title: "Остаток в Shopify" },
-                  { title: "Остаток в Odoo (сумма по складам)" },
-                  { title: "Статус" },
+                  { title: "GTIN / Barcode" },
+                  { title: "Bestand in Shopify" },
+                  { title: "Bestand in Odoo (Summe aller Lager)" },
+                  { title: "Status" },
                 ]}
               >
                 {productList?.map((item, index) => (
@@ -464,7 +464,7 @@ export default function Index() {
                       {item.sku ? (
                         <Text as="span" variant="bodyCode">{item.sku}</Text>
                       ) : (
-                        <Badge tone="critical">Нет SKU</Badge>
+                        <Badge tone="critical">Keine SKU</Badge>
                       )}
                     </IndexTable.Cell>
                     <IndexTable.Cell>
@@ -481,14 +481,14 @@ export default function Index() {
                       {item.odooStock !== null ? (
                         <Text as="span" fontWeight="bold" tone="success">{item.odooStock}</Text>
                       ) : (
-                        <Text as="span" tone="subdued">Нет в Odoo</Text>
+                        <Text as="span" tone="subdued">Nicht in Odoo</Text>
                       )}
                     </IndexTable.Cell>
                     <IndexTable.Cell>
                       {item.isSynced ? (
-                        <Badge tone="success">Синхронизировано</Badge>
+                        <Badge tone="success">Synchronisiert</Badge>
                       ) : (
-                        <Badge tone="warning">Расхождение</Badge>
+                        <Badge tone="warning">Abweichung</Badge>
                       )}
                     </IndexTable.Cell>
                   </IndexTable.Row>
