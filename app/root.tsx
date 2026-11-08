@@ -1,9 +1,11 @@
+import type { LinksFunction } from "react-router";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration } from "react-router";
+import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/polaris";
 import polarisStyles from "@shopify/polaris/build/esm/styles.css?url";
 import enTranslations from "@shopify/polaris/locales/en.json";
 
-export const links = () => [
+export const links: LinksFunction = () => [
   { rel: "stylesheet", href: polarisStyles },
 ];
 
@@ -12,7 +14,7 @@ export default function App() {
     <html lang="ru">
       <head>
         <meta charSet="utf-8" />
-        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
         <Meta />
         <Links />
         <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -27,3 +29,12 @@ export default function App() {
     </html>
   );
 }
+
+// Обработка ошибок границ Shopify Remix
+export function ErrorBoundary() {
+  return boundary.error(useRouteError());
+}
+
+export const headers: HeadersFunction = (headersArgs) => {
+  return boundary.headers(headersArgs);
+};

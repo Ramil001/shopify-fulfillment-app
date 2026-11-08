@@ -23,7 +23,7 @@ import { authenticate } from "../shopify.server";
 // --- КОНФИГУРАЦИЯ API ФУЛФИЛМЕНТА ---
 const FULFILLMENT_API_URL = "https://api.fulfillment.software";
 // ВАЖНО: перенесите ключ в переменную окружения, не храните в исходном коде
-const FULFILLMENT_API_KEY = process.env.FULFILLMENT_API_KEY || "3f05b43e7b9223e22f3de9b6c94b7df5db073f6ed281ac9e9179a8597e7a1c12";
+const FULFILLMENT_API_KEY = process.env.FULFILLMENT_API_KEY || "235954e4bc1812ed639e050c675a026296d4f2bad591dffb4360759b7908a2d6";
 
 // GraphQL-запрос для получения товаров в loader
 const SHOPIFY_PRODUCTS_QUERY = `#graphql
@@ -255,23 +255,17 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
       const quantitiesToSet = variants
         .filter((v: any) => v.sku && stockBySku[v.sku] !== undefined)
-        .map((v: any) => {
-          // Получаем текущий остаток из GraphQL-ответа
-          const currentQty = v.inventoryItem?.inventoryLevel?.quantities?.[0]?.quantity ?? 0;
-
-          return {
-            inventoryItemId: v.inventoryItem.id,
-            locationId: locationId,
-            quantity: Number(stockBySku[v.sku]),            // Новое количество из Odoo (сумма по всем складам)
-            changeFromQuantity: Number(currentQty),         // Текущее количество в Shopify
-          };
-        });
+        .map((v: any) => ({
+          inventoryItemId: v.inventoryItem.id,
+          locationId,
+          quantity: Number(stockBySku[v.sku]),
+          changeFromQuantity: null, // явный opt-out от compare-and-swap
+        }));
 
       if (quantitiesToSet.length === 0) {
         return { success: false, message: "Keine übereinstimmenden SKUs zwischen Shopify und Fulfillment gefunden." };
       }
 
-      // 5. Выполняем GraphQL-мутацию с директивой @idempotent(key: ...)
       const idempotencyKey = crypto.randomUUID();
 
       const updateRes = await admin.graphql(
@@ -297,12 +291,13 @@ export const action = async ({ request }: ActionFunctionArgs) => {
             input: {
               name: "available",
               reason: "correction",
-              quantities: quantitiesToSet,
+              quantities: quantitiesToSet, // с changeFromQuantity: null в каждом элементе
             },
             idempotencyKey,
           },
         }
       );
+
       const updateResult = await updateRes.json();
       const errors = updateResult.data?.inventorySetQuantities?.userErrors;
 

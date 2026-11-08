@@ -18,8 +18,11 @@ export default function App() {
   return (
     <AppProvider embedded apiKey={apiKey}>
       <s-app-nav>
-        <s-link href="/app">Home</s-link>
-        <s-link href="/app/additional">Additional page</s-link>
+        <s-link href="/app">Übersicht</s-link>
+        <s-link href="/app/fulfillment-auth">Partner & Auth</s-link>
+        <s-link href="/app/asn-create">ASN / Lieferung</s-link>
+        <s-link href="/app/orders-tracking">Bestellungen</s-link>
+        <s-link href="/app/replenishment">Nachbestellungen</s-link>
       </s-app-nav>
       <Outlet />
     </AppProvider>
