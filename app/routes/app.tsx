@@ -21,6 +21,7 @@ export default function App() {
         <s-link href="/app">Übersicht</s-link>
         <s-link href="/app/fulfillment-auth">Partner & Auth</s-link>
         <s-link href="/app/asn-create">ASN / Lieferung</s-link>
+        <s-link href="/app/asn-list">ASN Заявки</s-link>
         <s-link href="/app/orders-tracking">Bestellungen</s-link>
         <s-link href="/app/replenishment">Nachbestellungen</s-link>
       </s-app-nav>
