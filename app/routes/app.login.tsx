@@ -6,6 +6,7 @@ import { authenticate } from "../shopify.server";
 import {
   readConnection,
   requestLoginCode,
+  revokeRefreshToken,
   saveConnection,
   verifyLoginCode,
 } from "../fulfillment.server";
@@ -51,7 +52,24 @@ export const action = async ({ request }: ActionFunctionArgs): Promise<ActionDat
     const result = await verifyLoginCode(email, code);
     if (!result.ok) return { intent, success: false, error: result.error };
 
-    await saveConnection(admin, result.connection);
+    try {
+      await saveConnection(admin, result.connection);
+    } catch (e: any) {
+      // Код уже использован на сервере, а токены сохранить не удалось —
+      // показываем причину и закрываем выданную сессию, чтобы она не осталась «висеть»
+      console.error("[login] saveConnection failed:", e?.body?.errors ?? e);
+      await revokeRefreshToken(result.connection.refresh_token);
+      const reason =
+        e?.body?.errors?.graphQLErrors?.[0]?.message ||
+        (typeof e?.body?.errors?.message === "string" ? e.body.errors.message : null) ||
+        e?.message ||
+        "unbekannter Fehler";
+      return {
+        intent,
+        success: false,
+        error: `Der Code war korrekt, aber die Verbindung konnte nicht in Shopify gespeichert werden (${reason}). Bitte fordern Sie einen neuen Code an.`,
+      };
+    }
     return { intent, success: true };
   } catch (e: any) {
     return { intent, success: false, error: e?.message || "Verbindung zum Server fehlgeschlagen." };
