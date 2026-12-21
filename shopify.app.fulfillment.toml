@@ -1,9 +1,15 @@
 # Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
 
 client_id = "089bf0b720ed2f4f66f87f876c4783ad"
+name = "fulfillment"
 application_url = "https://shopify.fulfillment.software"
 embedded = true
-name = "fulfillment"
+
+[build]
+automatically_update_urls_on_dev = false
+
+[webhooks]
+api_version = "2026-10"
 
 [access_scopes]
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
@@ -11,9 +17,3 @@ scopes = "read_inventory,read_locations,read_products,write_inventory,write_prod
 
 [auth]
 redirect_urls = [ "https://shopify.fulfillment.software/api/auth" ]
-
-[webhooks]
-api_version = "2026-10"
-
-[build]
-automatically_update_urls_on_dev = true
