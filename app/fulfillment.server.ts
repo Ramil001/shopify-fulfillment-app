@@ -164,8 +164,9 @@ async function postJson(path: string, body: unknown): Promise<{ ok: boolean; sta
 
 /** Шаг 1: отправить код на email */
 export async function requestLoginCode(email: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  const { ok, data } = await postJson("/auth/authenticate", { email });
+  const { ok, status, data } = await postJson("/auth/authenticate", { email });
   if (!ok || data.status !== "PENDING_VERIFICATION") {
+    console.warn(`[login] request code failed: HTTP ${status}`, JSON.stringify(data));
     return { ok: false, error: mapAuthError(data?.status, data?.error || "Code konnte nicht gesendet werden.") };
   }
   return { ok: true };
@@ -176,8 +177,9 @@ export async function verifyLoginCode(
   email: string,
   code: string,
 ): Promise<{ ok: true; connection: StoredConnection } | { ok: false; error: string }> {
-  const { ok, data } = await postJson("/auth/authenticate", { email, code });
+  const { ok, status, data } = await postJson("/auth/authenticate", { email, code });
   if (!ok || data.status !== "AUTHENTICATED") {
+    console.warn(`[login] verify code failed: HTTP ${status}`, JSON.stringify(data));
     return { ok: false, error: mapAuthError(data?.status, data?.error) };
   }
   return {
