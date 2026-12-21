@@ -58,27 +58,20 @@ type ActionData =
 // Shopify: список товаров
 // ---------------------------------------------------------------------------
 
-const PRODUCTS_QUERY = `#graphql
-  query AsnProducts($query: String) {
-    products(first: 100, query: $query, sortKey: TITLE) {
+// Плоский запрос по вариантам: стоимость ~100 баллов (лимит Shopify — 1000 на запрос).
+// Вложенный products(100) × variants(50) превышал бы лимит в разы.
+const VARIANTS_QUERY = `#graphql
+  query AsnVariants($query: String) {
+    productVariants(first: 100, query: $query, sortKey: FULL_TITLE) {
       pageInfo {
         hasNextPage
       }
       nodes {
         id
-        title
-        variants(first: 50) {
-          pageInfo {
-            hasNextPage
-          }
-          nodes {
-            id
-            title
-            sku
-            barcode
-            inventoryQuantity
-          }
-        }
+        displayName
+        sku
+        barcode
+        inventoryQuantity
       }
     }
   }
@@ -92,11 +85,7 @@ function buildSearchQuery(raw: string): string | null {
     .filter(Boolean)
     .slice(0, 5);
   if (tokens.length === 0) return null;
-  if (tokens.length === 1) {
-    const t = tokens[0];
-    return `title:${t}* OR sku:${t}* OR barcode:${t}*`;
-  }
-  return tokens.map((t) => `title:${t}*`).join(" AND ");
+  return tokens.map((t) => `(title:${t}* OR sku:${t}* OR barcode:${t}*)`).join(" AND ");
 }
 
 // ---------------------------------------------------------------------------
@@ -111,7 +100,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
   const [shopifyJson, fulfillmentsResult] = await Promise.all([
     admin
-      .graphql(PRODUCTS_QUERY, { variables: { query: buildSearchQuery(q) } })
+      .graphql(VARIANTS_QUERY, { variables: { query: buildSearchQuery(q) } })
       .then((r: Response) => r.json()),
     client
       .get<{ data: FulfillmentOption[] }>("/asn/fulfillments")
@@ -123,22 +112,18 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       }),
   ]);
 
-  const products = shopifyJson.data?.products?.nodes ?? [];
-  let truncated = Boolean(shopifyJson.data?.products?.pageInfo?.hasNextPage);
-
-  const variants: VariantRow[] = [];
-  for (const p of products) {
-    if (p.variants?.pageInfo?.hasNextPage) truncated = true;
-    for (const v of p.variants?.nodes ?? []) {
-      variants.push({
-        id: v.id,
-        title: v.title && v.title !== "Default Title" ? `${p.title} – ${v.title}` : p.title,
-        sku: v.sku?.trim() || null,
-        barcode: v.barcode || null,
-        stock: typeof v.inventoryQuantity === "number" ? v.inventoryQuantity : null,
-      });
-    }
+  if (shopifyJson.errors) {
+    console.error("[asn] Shopify GraphQL errors:", JSON.stringify(shopifyJson.errors));
   }
+  const truncated = Boolean(shopifyJson.data?.productVariants?.pageInfo?.hasNextPage);
+
+  const variants: VariantRow[] = (shopifyJson.data?.productVariants?.nodes ?? []).map((v: any) => ({
+    id: v.id,
+    title: String(v.displayName || "").replace(/ - Default Title$/, ""),
+    sku: v.sku?.trim() || null,
+    barcode: v.barcode || null,
+    stock: typeof v.inventoryQuantity === "number" ? v.inventoryQuantity : null,
+  }));
 
   return {
     q,

@@ -237,8 +237,9 @@ export async function getFulfillmentClient(admin: any, request: Request): Promis
     // Параллельные запросы делят одно обновление: refresh-токен одноразовый
     if (!refreshing) {
       refreshing = (async () => {
-        const { ok, data } = await postJson("/auth/refresh", { refresh_token: connection!.refresh_token });
+        const { ok, status, data } = await postJson("/auth/refresh", { refresh_token: connection!.refresh_token });
         if (!ok || data.status !== "AUTHENTICATED") {
+          console.warn(`[fulfillment] token refresh failed: HTTP ${status}`, data?.status ?? data?.error ?? "");
           await clearConnection(admin).catch(() => {});
           throw toLogin();
         }
